@@ -7,17 +7,16 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import kotlin.math.roundToInt
 
+/** Режим записи: высота короткой стороны кадра и FPS. Ширину задаёт ориентация экрана. */
 data class CaptureProfile(
-    val width: Int,
-    val height: Int,
+    val shortSide: Int,
     val fps: Int,
-    val bitrate: Int,
     val label: String
 )
 
 /**
- * Собирает только те режимы записи (разрешение + FPS),
- * которые реально поддерживает аппаратный H.264-энкодер этого устройства.
+ * Собирает режимы записи, которые энкодер тянет и в альбомной, и в книжной ориентации,
+ * потому что запись переворачивается вместе с экраном.
  */
 object CaptureProfiles {
 
@@ -26,40 +25,54 @@ object CaptureProfiles {
     private const val MIME = "video/avc"
 
     fun supportedProfiles(context: Context): List<CaptureProfile> {
-        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        val metrics = DisplayMetrics()
-        wm.defaultDisplay.getRealMetrics(metrics)
-        val screenShort = minOf(metrics.widthPixels, metrics.heightPixels)
-
+        val (natShort, natLong) = naturalSize(context)
         val caps = encoderCaps() ?: return emptyList()
         val result = mutableListOf<CaptureProfile>()
 
         for ((name, shortSide) in shortSides) {
-            // Растягивать экран до большего разрешения бессмысленно, такие режимы пропускаем
-            if (shortSide > screenShort) continue
-            val (w, h) = dimensionsFor(metrics.widthPixels, metrics.heightPixels, shortSide)
+            // Растягивать экран до большего разрешения бессмысленно
+            if (shortSide > natShort) continue
+            val (lw, lh) = sizeFor(natShort, natLong, shortSide, landscape = true)
+            val (pw, ph) = sizeFor(natShort, natLong, shortSide, landscape = false)
             for (fps in fpsOptions) {
-                if (caps.areSizeAndRateSupported(w, h, fps.toDouble())) {
-                    result += CaptureProfile(
-                        width = w,
-                        height = h,
-                        fps = fps,
-                        bitrate = bitrateFor(w, h, fps),
-                        label = "$name · $fps fps"
-                    )
-                }
+                val ok = caps.areSizeAndRateSupported(lw, lh, fps.toDouble()) &&
+                    caps.areSizeAndRateSupported(pw, ph, fps.toDouble())
+                if (ok) result += CaptureProfile(shortSide, fps, "$name · $fps fps")
             }
         }
         return result
     }
 
-    fun dimensionsFor(screenW: Int, screenH: Int, shortSide: Int): Pair<Int, Int> {
-        val scale = shortSide.toDouble() / minOf(screenW, screenH)
-        return evenize(screenW * scale) to evenize(screenH * scale)
+    /** Размер кадра под текущую ориентацию экрана. */
+    fun sizeForCurrentDisplay(context: Context, shortSide: Int): Pair<Int, Int> {
+        val (natShort, natLong) = naturalSize(context)
+        return sizeFor(natShort, natLong, shortSide, landscape = isLandscape(context))
+    }
+
+    fun isLandscape(context: Context): Boolean {
+        val m = displayMetrics(context)
+        return m.widthPixels > m.heightPixels
     }
 
     fun bitrateFor(w: Int, h: Int, fps: Int): Int =
         (w.toLong() * h * fps * 0.12).toInt().coerceIn(6_000_000, 80_000_000)
+
+    private fun sizeFor(natShort: Int, natLong: Int, shortSide: Int, landscape: Boolean): Pair<Int, Int> {
+        val long = evenize(natLong.toDouble() * shortSide / natShort)
+        return if (landscape) long to shortSide else shortSide to long
+    }
+
+    private fun naturalSize(context: Context): Pair<Int, Int> {
+        val m = displayMetrics(context)
+        return minOf(m.widthPixels, m.heightPixels) to maxOf(m.widthPixels, m.heightPixels)
+    }
+
+    private fun displayMetrics(context: Context): DisplayMetrics {
+        val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val metrics = DisplayMetrics()
+        wm.defaultDisplay.getRealMetrics(metrics)
+        return metrics
+    }
 
     private fun evenize(v: Double): Int = (v.roundToInt() / 2) * 2
 

@@ -50,6 +50,12 @@ class MainActivity : Activity() {
             textSize = 26f
             gravity = Gravity.CENTER
         })
+        root.addView(TextView(this).apply {
+            text = "Запись сама переворачивается вместе с экраном. При повороте открывается новая часть файла."
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setPadding(0, 16, 0, 8)
+        })
         root.addView(profileSpinner)
         root.addView(gameAudioBox)
         root.addView(micBox)
@@ -112,10 +118,8 @@ class MainActivity : Activity() {
             action = RecordingService.ACTION_START
             putExtra(RecordingService.EXTRA_RESULT_CODE, resultCode)
             putExtra(RecordingService.EXTRA_DATA, data)
-            putExtra(RecordingService.EXTRA_W, profile.width)
-            putExtra(RecordingService.EXTRA_H, profile.height)
+            putExtra(RecordingService.EXTRA_SHORT_SIDE, profile.shortSide)
             putExtra(RecordingService.EXTRA_FPS, profile.fps)
-            putExtra(RecordingService.EXTRA_BITRATE, profile.bitrate)
             putExtra(RecordingService.EXTRA_GAME_AUDIO, gameAudioBox.isChecked && audioOk)
             putExtra(RecordingService.EXTRA_MIC, micBox.isChecked && audioOk)
         }

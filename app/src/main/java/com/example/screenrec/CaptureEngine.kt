@@ -3,7 +3,6 @@ package com.example.screenrec
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFormat
@@ -21,16 +20,19 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * Запись экрана и звука.
+ * Одна часть записи (один MP4 нужного размера).
  *  Видео: VirtualDisplay -> Surface -> MediaCodec (H.264).
  *  Звук: AudioPlaybackCapture (звук игры) и/или микрофон, смешиваются -> MediaCodec (AAC).
  *  Оба потока пишутся в один MP4 через MediaMuxer.
  *
- * Метки времени видео приходят от системы (монотонные часы), аудио считается от того же старта.
+ * VirtualDisplay создаётся один раз на весь сеанс в сервисе. Здесь он только получает
+ * новый размер и новую поверхность.
  */
 class CaptureEngine(
     private val context: Context,
     private val projection: MediaProjection,
+    private val display: VirtualDisplay,
+    private val dpi: Int,
     private val width: Int,
     private val height: Int,
     private val fps: Int,
@@ -54,7 +56,6 @@ class CaptureEngine(
 
     private var videoCodec: MediaCodec? = null
     private var inputSurface: Surface? = null
-    private var virtualDisplay: VirtualDisplay? = null
     private var audioCodec: MediaCodec? = null
     private var gameRecord: AudioRecord? = null
     private var micRecord: AudioRecord? = null
@@ -71,7 +72,7 @@ class CaptureEngine(
         if (audioAllowed && wantMic) micRecord = runCatching { createMicRecord() }.getOrNull()
         audioEnabled = gameRecord != null || micRecord != null
 
-        // Видео: энкодер отдаёт Surface, на него VirtualDisplay рисует экран
+        // Видео: энкодер отдаёт Surface, на неё VirtualDisplay рисует экран
         val videoFormat = MediaFormat.createVideoFormat(MIME_VIDEO, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
@@ -86,16 +87,9 @@ class CaptureEngine(
         videoEncoder.start()
         videoCodec = videoEncoder
         inputSurface = surface
-        virtualDisplay = projection.createVirtualDisplay(
-            "ScreenRec",
-            width,
-            height,
-            context.resources.displayMetrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            surface,
-            null,
-            null
-        )
+
+        display.resize(width, height, dpi)
+        display.setSurface(surface)
 
         if (audioEnabled) {
             val audioFormat = MediaFormat.createAudioFormat(MIME_AUDIO, SAMPLE_RATE, CHANNELS).apply {
@@ -117,10 +111,10 @@ class CaptureEngine(
 
     fun stop() {
         running = false
-        // Останавливаем захват, чтобы потоки не зависли в read()
+        // Сначала отцепляем поверхность: новых кадров в энкодер больше не придёт
+        runCatching { display.setSurface(null) }
         runCatching { gameRecord?.stop() }
         runCatching { micRecord?.stop() }
-        runCatching { virtualDisplay?.release() }
         audioThread?.join(3_000)
         videoThread?.join(3_000)
 
@@ -144,7 +138,7 @@ class CaptureEngine(
     private fun runVideo(encoder: MediaCodec) {
         try {
             while (running) drain(encoder, isVideo = true, timeoutUs = 10_000)
-            // Экран остановлен: говорим энкодеру, что кадров больше не будет, и дочитываем хвост
+            // Экран отцеплен: говорим энкодеру, что кадров больше не будет, и дочитываем хвост
             encoder.signalEndOfInputStream()
             for (i in 0 until 100) {
                 if (drain(encoder, isVideo = true, timeoutUs = 50_000)) break
@@ -265,7 +259,7 @@ class CaptureEngine(
             if (ptsUs < 0) return
 
             if (isVideo && !videoStarted) {
-                // Ролик должен начинаться с ключевого кадра, иначе плеер его не откроет
+                // Часть должна начинаться с ключевого кадра, иначе плеер её не откроет
                 if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) == 0) return
                 videoStarted = true
             }
